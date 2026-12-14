@@ -21,7 +21,7 @@ flowchart LR
 You need [Node.js](https://nodejs.org) 18.17+, [Git](https://git-scm.com) and pnpm (`npm i -g pnpm`).
 
 ```sh
-git clone <this repo> equiplug
+git clone https://github.com/nybotic/equicordinstaller equiplug
 cd equiplug
 npm link            # puts `equiplug` on your PATH
 
