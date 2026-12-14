@@ -1,0 +1,325 @@
+"use strict";
+// Plugin names, paths and scan results come from untrusted repos: only ever render them with textContent.
+
+const TOKEN = new URLSearchParams(location.search).get("t");
+history.replaceState(null, "", "/"); // keep the token out of the address bar
+const $ = id => document.getElementById(id);
+
+function h(tag, props = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k in el && typeof v !== "string") el[k] = v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false) el.append(kid instanceof Node ? kid : String(kid));
+  return el;
+}
+
+async function call(name, body = {}) {
+  const res = await fetch(`/api/${name}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Equiplug-Token": TOKEN },
+    body: JSON.stringify(body)
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  return data;
+}
+
+// ---------- status, log, toast ----------
+let logNext = 0;
+let busy = false;
+function setBusy(on, text) {
+  busy = on;
+  $("spinner").hidden = !on;
+  $("status").textContent = text || (on ? "Working…" : "Ready");
+  document.querySelectorAll("button[data-job]").forEach(b => { b.disabled = on; });
+}
+function toast(msg, error = false) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.className = error ? "toast error" : "toast";
+  t.hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { t.hidden = true; }, error ? 12000 : 6000);
+}
+$("toast").onclick = () => { $("toast").hidden = true; };
+$("toggleLog").onclick = () => {
+  const out = $("logOut");
+  out.hidden = !out.hidden;
+  $("toggleLog").textContent = out.hidden ? "Show log" : "Hide log";
+  out.scrollTop = out.scrollHeight;
+};
+function appendLog(lines) {
+  if (!lines.length) return;
+  const out = $("logOut");
+  const atBottom = out.scrollHeight - out.scrollTop - out.clientHeight < 40;
+  out.textContent += lines.join("\n") + "\n";
+  if (out.textContent.length > 300000) out.textContent = out.textContent.slice(-200000);
+  if (atBottom) out.scrollTop = out.scrollHeight;
+  const last = lines.filter(l => l.trim()).pop();
+  if (busy && last) $("status").textContent = last.slice(0, 140);
+}
+
+/** Start a server job and resolve with its result once it finishes. */
+async function runJob(name, body, label) {
+  setBusy(true, label);
+  try {
+    const { jobId } = await call(name, body);
+    for (;;) {
+      const p = await call("poll", { since: logNext, jobId });
+      logNext = p.next;
+      appendLog(p.lines);
+      if (p.done) {
+        if (p.done.error) throw new Error(p.done.error);
+        return p.done.result;
+      }
+      await new Promise(r => setTimeout(r, 400));
+    }
+  } catch (e) {
+    toast(e.message, true);
+    $("logOut").hidden = false;
+    $("toggleLog").textContent = "Hide log";
+    throw e;
+  } finally {
+    setBusy(false);
+  }
+}
+
+// keep-alive + background log
+setInterval(async () => {
+  if (busy) return;
+  try { const p = await call("poll", { since: logNext }); logNext = p.next; appendLog(p.lines); } catch {}
+}, 5000);
+
+// ---------- tabs ----------
+function showTab(name) {
+  document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
+  document.querySelectorAll("[data-panel]").forEach(p => { p.hidden = p.dataset.panel !== name; });
+}
+document.querySelectorAll("#tabs button").forEach(b => { b.onclick = () => showTab(b.dataset.tab); });
+
+// ---------- state ----------
+let state = null;
+async function refresh() {
+  state = await call("state");
+  $("eqPath").textContent = state.equicord ? `Equicord: ${state.equicord}` : "No Equicord folder selected";
+  $("clonePath").textContent = state.suggestedClonePath;
+  if (!$("eqInput").value) $("eqInput").placeholder = state.suggestedClonePath;
+
+  const bad = state.checks.filter(c => !c.ok);
+  $("setup").hidden = bad.length === 0;
+  $("setupEq").hidden = !!state.equicord;
+  const okCount = state.checks.length - bad.length;
+  $("checks").replaceChildren(...bad.map(c => h("li", { class: c.ok ? "" : "bad" }, c.label,
+    c.fix ? h("span", { class: "fix" }, `- ${c.fix}`, fixButton(c)) : null)),
+    ...(okCount ? [h("li", {}, `${okCount} other check${okCount === 1 ? "" : "s"} passed`)] : []));
+
+  const pill = $("patchPill");
+  pill.hidden = !state.installed;
+  if (state.installed) {
+    pill.textContent = state.installed.injected ? "Discord patched" : "Discord not patched";
+    pill.className = `pill ${state.installed.injected ? "ok" : "warn"}`;
+  }
+
+  const branches = state.discord.length ? state.discord : [];
+  $("branch").replaceChildren(
+    h("option", { value: "auto" }, "Auto-detect Discord"),
+    ...["stable", "ptb", "canary"].map(b => {
+      const found = branches.find(d => d.branch === b);
+      return h("option", { value: b }, `Discord ${b === "stable" ? "Stable" : b.toUpperCase()}${found ? "" : state.platform === "win32" ? " (not found)" : ""}`);
+    })
+  );
+  renderInstalled();
+}
+
+function fixButton(check) {
+  if (!state.equicord) return null;
+  if (/dependencies|built/.test(check.label)) return h("button", { class: "small", "data-job": "", onclick: () => doBuild() }, "Build now");
+  if (/patched/i.test(check.label)) return h("button", { class: "small", "data-job": "", onclick: () => { showTab("discord"); } }, "Go to Patch Discord");
+  return null;
+}
+
+// ---------- Equicord folder ----------
+$("changeEq").onclick = () => { $("setup").hidden = false; $("setupEq").hidden = false; $("eqInput").focus(); };
+$("browseEq").onclick = async () => {
+  try { const { path } = await call("browse"); if (path) $("eqInput").value = path; } catch (e) { toast(e.message, true); }
+};
+$("useEq").onclick = async () => {
+  try {
+    await call("setEquicord", { path: $("eqInput").value.trim() });
+    toast("Equicord folder saved.");
+    await refresh();
+  } catch (e) { toast(e.message, true); }
+};
+$("cloneEq").setAttribute("data-job", "");
+$("cloneEq").onclick = async () => {
+  if (!confirm(`Download Equicord into ${state.suggestedClonePath} and build it? This takes a few minutes.`)) return;
+  try { await runJob("clone", { path: state.suggestedClonePath }, "Downloading Equicord…"); toast("Equicord is ready."); } catch {}
+  await refresh();
+};
+
+// ---------- add plugins ----------
+$("browseSrc").onclick = async () => {
+  try {
+    const { path } = await call("browse");
+    if (path) $("sources").value = ($("sources").value.trim() ? $("sources").value.trim() + "\n" : "") + path;
+  } catch (e) { toast(e.message, true); }
+};
+$("findBtn").setAttribute("data-job", "");
+$("findBtn").onclick = async () => {
+  const specs = $("sources").value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  if (!specs.length) return toast("Paste a GitHub link, owner/repo, or folder first.", true);
+  try {
+    const r = await runJob("preview", { kind: "install", specs }, "Fetching plugins…");
+    renderPreview($("previewBox"), r);
+  } catch {}
+};
+
+function badgeList(findings) {
+  if (!findings.length) return [h("span", { class: "badge clean" }, "No red flags")];
+  const levels = ["high", "medium", "low"].filter(l => findings.some(f => f.level === l));
+  return levels.map(l => h("span", { class: `badge ${l}` }, `${findings.filter(f => f.level === l).length} ${l} risk`));
+}
+
+function renderPreview(box, r) {
+  const isUpdate = r.kind === "update";
+  const checks = new Map();
+  const replaces = new Map();
+  const count = () => [...checks.values()].filter(c => c.checked).length;
+  const applyBtn = h("button", { "data-job": "" });
+  const devBox = h("input", { type: "checkbox" });
+  const updateCount = () => {
+    const n = count();
+    applyBtn.textContent = `${isUpdate ? "Update" : "Install"} ${n} plugin${n === 1 ? "" : "s"}`;
+    applyBtn.disabled = n === 0 || busy;
+  };
+
+  const cards = r.items.map(it => {
+    const blocked = !!it.problem && !it.needsForce;
+    // high-risk plugins start unticked so installing them is a deliberate choice
+    const risky = it.findings.some(f => f.level === "high");
+    const cb = h("input", { type: "checkbox", checked: !blocked && !it.needsForce && !risky, disabled: blocked, onchange: updateCount });
+    checks.set(it.id, cb);
+    let replaceRow = null;
+    if (it.needsForce) {
+      const rb = h("input", { type: "checkbox", onchange: () => { cb.checked = rb.checked; updateCount(); } });
+      replaces.set(it.id, rb);
+      cb.disabled = true;
+      replaceRow = h("label", { class: "replace" }, rb, `A folder named "${it.folder}" already exists. Replace it?`);
+    }
+    const commit = it.commit ? ` @ ${it.commit.slice(0, 7)}` : "";
+    const from = it.fromCommit ? ` (was ${it.fromCommit.slice(0, 7)})` : "";
+    return h("div", { class: `plugin${blocked ? " blocked" : ""}` },
+      cb,
+      h("div", {},
+        h("div", { class: "name" }, it.name),
+        h("div", { class: "meta" }, `${it.source}${commit}${from}`),
+        h("div", { class: "meta" }, `→ src/userplugins/${it.folder}  ·  ${it.files} files, ${it.lines} lines${it.replacing && !it.needsForce ? "  ·  replaces current version" : ""}`),
+        it.compare ? h("div", { class: "meta" }, h("a", { href: it.compare, target: "_blank", rel: "noreferrer noopener" }, "See what changed")) : null,
+        blocked ? h("div", { class: "problem" }, it.problem) : null,
+        replaceRow
+      ),
+      h("div", { class: "badges" }, badgeList(it.findings)),
+      it.findings.length ? h("details", { class: "findings" },
+        h("summary", {}, "What did the scan find?"),
+        h("ul", {}, it.findings.map(f => h("li", {},
+          h("span", { class: `lvl-${f.level}` }, `${f.level.toUpperCase()}: ${f.why}`), " ",
+          h("div", { class: "where" }, f.where.join(", ") + (f.more ? ` +${f.more} more` : "")))))
+      ) : null
+    );
+  });
+
+  applyBtn.onclick = async () => {
+    const selected = [...checks].filter(([, c]) => c.checked).map(([id]) => id);
+    const high = r.items.filter(it => selected.includes(it.id) && it.findings.some(f => f.level === "high"));
+    if (high.length && !confirm(`${high.map(i => i.name).join(", ")} use${high.length === 1 ? "s" : ""} high-risk code (see the scan details). Plugins get full access to your Discord account.\n\nContinue?`)) return;
+    try {
+      const res = await runJob("apply", { previewId: r.previewId, selected, replace: [...replaces].filter(([, c]) => c.checked).map(([id]) => id), dev: devBox.checked },
+        `${isUpdate ? "Updating" : "Installing"} and building…`);
+      box.replaceChildren();
+      if (!isUpdate) $("sources").value = "";
+      toast(`${isUpdate ? "Updated" : "Installed"}: ${res.names.join(", ")}\n${res.needsInject ? "Next: open “Discord & Equicord” and click Patch Discord." : "Fully restart Discord to load the changes."}`);
+      if (res.needsInject) showTab("discord"); else showTab("installed");
+    } catch {
+      // preview is gone after a failed apply; make the user search again
+      box.replaceChildren(h("p", { class: "hint" }, "Nothing was changed. Fix the problem and try again."));
+    }
+    await refresh();
+  };
+
+  const cancel = h("button", { class: "ghost", onclick: async () => { await call("cancelPreview", { previewId: r.previewId }).catch(() => {}); box.replaceChildren(); } }, "Cancel");
+  box.replaceChildren(...[
+    h("div", { class: "preview-head" }, h("h2", {}, isUpdate ? "Updates available" : `Found ${r.items.length} plugin${r.items.length === 1 ? "" : "s"}`)),
+    r.skipped?.length ? h("p", { class: "skipped" }, r.skipped.map(s => `${s.name}: ${s.reason}`).join(" · ")) : null,
+    r.items.length ? h("div", { class: "preview-list" }, cards) : h("p", { class: "hint" }, "Everything is up to date."),
+    r.items.length ? h("div", { class: "preview-foot" },
+      h("label", {}, devBox, "Dev build"),
+      h("span", { class: "warning grow" }, "Plugins run with full access to your Discord account. Only install code you trust."),
+      cancel, applyBtn) : null
+  ].filter(Boolean));
+  updateCount();
+}
+
+// ---------- installed ----------
+function renderInstalled() {
+  const list = $("installedList");
+  const rows = state.installed?.plugins ?? [];
+  $("installedCount").textContent = rows.length || "";
+  $("checkUpdates").disabled = !rows.some(r => r.managed && !r.missing);
+  if (!state.equicord) return list.replaceChildren(h("div", { class: "empty" }, "Pick your Equicord folder first."));
+  if (!rows.length) return list.replaceChildren(h("div", { class: "empty" }, "No user plugins yet. Add some from the “Add plugins” tab."));
+  list.replaceChildren(...rows.map(p => h("div", { class: "item" },
+    h("div", {}, h("span", { class: "name" }, p.name),
+      p.name.toLowerCase() !== p.folder.toLowerCase() ? h("span", { class: "tag" }, p.folder) : null,
+      !p.managed ? h("span", { class: "tag" }, "added by hand") : null,
+      p.missing ? h("span", { class: "tag" }, "folder missing") : null),
+    h("div", { class: "meta" }, p.managed ? `${p.source}${p.commit ? " @ " + p.commit.slice(0, 7) : ""}` : `src/userplugins/${p.folder}`),
+    h("div", { class: "actions" },
+      p.managed && !p.missing ? h("button", { class: "ghost small", "data-job": "", onclick: () => checkUpdates([p.folder]) }, "Update") : null,
+      h("button", { class: "danger small", "data-job": "", onclick: () => removePlugin(p) }, "Remove"))
+  )));
+}
+
+async function checkUpdates(folders) {
+  try {
+    const r = await runJob("preview", { kind: "update", folders }, "Checking for updates…");
+    renderPreview($("updateBox"), r);
+  } catch {}
+}
+$("checkUpdates").setAttribute("data-job", "");
+$("checkUpdates").onclick = () => checkUpdates();
+
+async function removePlugin(p) {
+  if (!confirm(`Remove ${p.name}${p.managed ? "" : " (added by hand, its folder will be deleted)"} and rebuild?`)) return;
+  try { await runJob("remove", { folders: [p.folder] }, `Removing ${p.name}…`); toast(`Removed ${p.name}. Restart Discord.`); } catch {}
+  await refresh();
+}
+
+async function doBuild() {
+  try { await runJob("build", {}, "Building Equicord…"); toast("Build finished. Restart Discord."); } catch {}
+  await refresh();
+}
+$("rebuild").setAttribute("data-job", "");
+$("rebuild").onclick = doBuild;
+
+// ---------- discord ----------
+$("injectBtn").setAttribute("data-job", "");
+$("injectBtn").onclick = async () => {
+  if (!confirm("Close Discord completely (including the tray icon), then press OK to patch it.")) return;
+  try { await runJob("inject", { branch: $("branch").value }, "Patching Discord…"); toast("Discord is patched. Open Discord and check Settings → Equicord."); } catch {}
+  await refresh();
+};
+$("syncBtn").setAttribute("data-job", "");
+$("syncBtn").onclick = async () => {
+  try { await runJob("sync", {}, "Updating Equicord…"); toast("Equicord updated and rebuilt. Restart Discord."); } catch {}
+  await refresh();
+};
+$("openLogs").onclick = async () => {
+  try { const { path } = await call("openLogFolder"); toast(`Log file: ${path}`); } catch (e) { toast(e.message, true); }
+};
+
+refresh().catch(e => toast(e.message, true));

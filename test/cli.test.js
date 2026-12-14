@@ -4,6 +4,9 @@ import { join } from "node:path";
 import test from "node:test";
 import { main } from "../src/cli.js";
 import { readLock } from "../src/equicord.js";
+import { setLogSink } from "../src/util.js";
+
+setLogSink(() => {});
 import { env, fakeEquicord, plugin, tmp, write } from "./helpers.js";
 
 const quiet = async fn => {

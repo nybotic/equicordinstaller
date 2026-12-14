@@ -3,12 +3,32 @@
   "version": "0.1.0",
   "description": "Install, update and remove Equicord user plugins safely.",
   "type": "module",
-  "bin": { "equiplug": "./bin/equiplug.js" },
-  "files": ["bin", "src", "README.md"],
-  "scripts": {
-    "test": "node --test test/*.test.js"
+  "bin": {
+    "equiplug": "./bin/equiplug.js",
+    "equiplug-gui": "./bin/equiplug-gui.js"
   },
-  "engines": { "node": ">=18.17" },
-  "keywords": ["equicord", "vencord", "userplugins", "discord"],
-  "license": "MIT"
+  "files": [
+    "bin",
+    "src",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "gui": "node bin/equiplug-gui.js",
+    "build:exe": "node scripts/build-exe.mjs"
+  },
+  "engines": {
+    "node": ">=18.17"
+  },
+  "keywords": [
+    "equicord",
+    "vencord",
+    "userplugins",
+    "discord"
+  ],
+  "license": "MIT",
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "postject": "^1.0.0-alpha.6"
+  }
 }

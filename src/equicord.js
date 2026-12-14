@@ -114,7 +114,24 @@ export async function build(eq, { dev = false } = {}) {
   await run("pnpm", ["build", ...(dev ? ["--dev"] : [])], { cwd: eq });
 }
 
-/** The Equicord installer asks which Discord to patch, so it needs the real terminal. */
-export async function inject(eq) {
-  await run("pnpm", ["inject"], { cwd: eq, inherit: true });
+/**
+ * Patch Discord with the Equicord installer (Equilotl).
+ * With a branch (auto|stable|ptb|canary) it runs without prompts; without one it asks in the terminal.
+ * runInstaller.mjs swallows failures and exits 0, so we also look at its output.
+ */
+export async function inject(eq, { branch } = {}) {
+  if (!branch) return run("pnpm", ["inject"], { cwd: eq, inherit: true });
+  if (!["auto", "stable", "ptb", "canary"].includes(branch)) throw new UserError(`Unknown Discord branch: ${branch}`);
+  const out = await run("node", ["scripts/runInstaller.mjs", "--", "-install", "-branch", branch], { cwd: eq });
+  if (/Something went wrong|not found|No Discord install/i.test(out)) {
+    throw new UserError("The Equicord installer couldn't patch Discord. See the log for details.");
+  }
+}
+
+/** Discord installs we can see (Windows only; elsewhere the installer finds them). */
+export function detectDiscordInstalls() {
+  if (process.platform !== "win32" || !process.env.LOCALAPPDATA) return [];
+  return [["stable", "Discord"], ["ptb", "DiscordPTB"], ["canary", "DiscordCanary"]]
+    .map(([branch, folder]) => ({ branch, path: join(process.env.LOCALAPPDATA, folder) }))
+    .filter(d => existsSync(d.path));
 }

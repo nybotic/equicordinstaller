@@ -16,7 +16,33 @@ flowchart LR
   I --> J[pnpm inject<br/>first time only]
 ```
 
-## Setup
+## Windows app (easiest)
+
+Download `EquicordPluginInstaller.exe` from the latest [release](../../releases) (or the
+**Build Windows app** run under Actions) and double-click it. It opens a window where you can:
+
+- paste GitHub links / pick folders, see every plugin found with its risk scan, and tick the ones to install
+- see installed plugins and update or remove them
+- patch Discord, rebuild, and pull the latest Equicord
+
+You still need Node.js, Git and pnpm installed, because Equicord is built from source. The app checks for
+them on start and tells you what's missing. Windows SmartScreen may warn because the .exe isn't
+code-signed: click **More info → Run anyway**.
+
+```mermaid
+flowchart LR
+  W[App window<br/>Edge app mode] -- token header --> S[127.0.0.1 random port]
+  S --> C[same engine as the CLI]
+  X[Any website] -. no token, wrong origin .-x S
+```
+
+The window talks to a local server that only accepts requests carrying a random per-launch token
+in a custom header, from its own origin and host, so other websites can't drive it.
+The server exits when you close the window.
+
+Build the .exe yourself (works on any OS): `npm ci && npm run build:exe`.
+
+## Command line setup
 
 You need [Node.js](https://nodejs.org) 18.17+, [Git](https://git-scm.com) and pnpm (`npm i -g pnpm`).
 

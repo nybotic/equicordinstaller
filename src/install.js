@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { cp } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { build, inject, readLock, userpluginsDir, writeLock, ensureDeps } from "./equicord.js";
-import { c, copyPluginDir } from "./util.js";
+import { c, copyPluginDir, log } from "./util.js";
 
 /**
  * Apply a set of plugin changes atomically:
@@ -54,7 +54,7 @@ export async function applyChanges(eq, changes, opts = {}) {
       await ensureDeps(eq);
       await build(eq, { dev: opts.dev });
     } catch (e) {
-      console.log(c.yellow("\nBuild failed, so I restored your previous plugins. Nothing was changed."));
+      log(c.yellow("\nBuild failed, so I restored your previous plugins. Nothing was changed."));
       rollback();
       // rebuild so dist/ matches the restored source again
       if (opts.rebuildOnFail !== false) await build(eq, { dev: opts.dev }).catch(() => {});
@@ -78,10 +78,10 @@ export async function maybeInject(eq, opts) {
   const lock = readLock(eq);
   if (opts.inject === false) return;
   if (opts.inject || !lock.injected) {
-    console.log(c.cyan("\nRunning the Equicord installer to patch Discord..."));
-    await inject(eq);
+    log(c.cyan("\nRunning the Equicord installer to patch Discord..."));
+    await inject(eq, { branch: opts.branch });
     lock.injected = true;
     writeLock(eq, lock);
   }
-  console.log(c.green("\nDone. Fully restart Discord (Ctrl+R or quit from the tray) to load the changes."));
+  log(c.green("\nDone. Fully restart Discord (Ctrl+R or quit from the tray) to load the changes."));
 }

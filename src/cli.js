@@ -1,16 +1,15 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
-import { discoverPlugins } from "./discover.js";
+import { join, resolve } from "node:path";
+import { doctorChecks, listInstalled, planInstall, planUpdate, resolveFolder } from "./core.js";
 import {
-  build, builtinPluginNames, defaultClonePath, ensureDeps, EQUICORD_REPO, inject, isEquicord,
+  build, defaultClonePath, ensureDeps, EQUICORD_REPO, inject, isEquicord,
   locateEquicord, readConfig, readLock, userpluginsDir, writeConfig, writeLock
 } from "./equicord.js";
 import { applyChanges, maybeInject } from "./install.js";
-import { scanPlugin } from "./scan.js";
-import { fetchSource, parseSource } from "./sources.js";
-import { c, confirm, hasCommand, run, UserError, withTempDir } from "./util.js";
+import { c, confirm, log, run, UserError, withTempDir } from "./util.js";
 
-const VERSION = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
+// eslint-disable-next-line no-undef
+const VERSION = typeof __EQUIPLUG_VERSION__ === "string" ? __EQUIPLUG_VERSION__ : JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 
 const HELP = `${c.bold("equiplug")} ${VERSION} - install Equicord user plugins safely
 
@@ -72,9 +71,9 @@ function parseArgs(argv) {
 
 export async function main(argv) {
   const o = parseArgs(argv);
-  if (o.version) return console.log(VERSION);
+  if (o.version) return log(VERSION);
   const [cmd, ...rest] = o._;
-  if (o.help || !cmd) return console.log(HELP);
+  if (o.help || !cmd) return log(HELP);
   o.args = rest;
   const commands = { init, add, install: add, list, ls: list, update, remove, rm: remove, uninstall: remove, sync, build: buildCmd, inject: injectCmd, doctor };
   const fn = commands[cmd];
@@ -86,160 +85,80 @@ export async function main(argv) {
 async function init(o) {
   const target = resolve(o.args[0] || o.equicord || defaultClonePath());
   if (isEquicord(target)) {
-    console.log(`Found Equicord at ${target}`);
+    log(`Found Equicord at ${target}`);
   } else {
     if (existsSync(target) && readdirSync(target).length) {
       throw new UserError(`${target} exists but isn't an Equicord checkout. Pick an empty or new folder.`);
     }
-    console.log(`Cloning Equicord into ${target}`);
+    log(`Cloning Equicord into ${target}`);
     await run("git", ["clone", "--", EQUICORD_REPO, target]);
   }
   await ensureDeps(target);
   writeConfig({ ...readConfig(), equicordPath: target });
-  console.log(c.green(`Saved. equiplug will use ${target} from now on.`));
+  log(c.green(`Saved. equiplug will use ${target} from now on.`));
 }
 
 // ---------------------------------------------------------------- add
 async function add(o) {
   if (!o.args.length) throw new UserError("Tell me what to install, e.g. equiplug add owner/repo");
   const eq = locateEquicord(o.equicord);
-  const lock = readLock(eq);
-  const builtins = builtinPluginNames(eq);
-
   return withTempDir("equiplug-", async tmp => {
-    const plan = [];
-    let n = 0;
-    for (const spec of o.args) {
-      const src = parseSource(spec);
-      const { root, commit } = await fetchSource(src, join(tmp, String(n++)));
-      let plugins = discoverPlugins(root, src.name);
-      if (o.only) plugins = plugins.filter(p => o.only.includes(p.folder) || o.only.includes(p.pluginName));
-      if (!plugins.length) throw new UserError(`No plugins found in ${src.display}${o.only ? " matching --only" : ""}. A plugin is a folder with index.ts(x) that calls definePlugin().`);
-      for (const p of plugins) {
-        plan.push({
-          folder: p.folder,
-          plugin: p,
-          lockEntry: {
-            pluginName: p.pluginName,
-            source: src.kind === "local" ? { kind: "local", path: src.path } : { kind: "git", url: src.url, ref: src.ref, subdir: src.subdir },
-            subpath: relative(root, p.path).split("\\").join("/"),
-            commit,
-            installedAt: new Date().toISOString()
-          }
-        });
-      }
-    }
-
-    checkConflicts(eq, plan, lock, builtins, o);
-    if (!(await review(plan, o))) return 1;
-    await applyChanges(eq, plan, o);
-    console.log(c.green(`Installed: ${plan.map(p => p.lockEntry.pluginName).join(", ")}`));
+    const items = await planInstall(eq, o.args, o, tmp);
+    const bad = items.find(i => i.problem);
+    if (bad) throw new UserError(`${bad.lockEntry.pluginName}: ${bad.problem}${bad.needsForce ? " Re-run with --force to replace it." : ""}`);
+    if (!(await review(items, o))) return 1;
+    await applyChanges(eq, items, o);
+    log(c.green(`Installed: ${items.map(p => p.lockEntry.pluginName).join(", ")}`));
   });
 }
 
-function checkConflicts(eq, plan, lock, builtins, o) {
-  const seen = new Map();
-  for (const ch of plan) {
-    const { folder } = ch;
-    const name = ch.lockEntry.pluginName;
-    if (seen.has(folder.toLowerCase())) throw new UserError(`Two plugins want the folder "${folder}". Use --only to pick one.`);
-    seen.set(folder.toLowerCase(), true);
-
-    const builtin = builtins.get(name.toLowerCase());
-    if (builtin) throw new UserError(`"${name}" has the same name as a built-in Equicord plugin (${builtin}). Equicord can't load both.`);
-
-    for (const [f, entry] of Object.entries(lock.plugins)) {
-      if (f !== folder && entry.pluginName?.toLowerCase() === name.toLowerCase()) {
-        throw new UserError(`"${name}" is already installed in folder "${f}". Remove it first: equiplug remove ${f}`);
-      }
-    }
-
-    const exists = existsSync(join(userpluginsDir(eq), folder));
-    if (exists && !lock.plugins[folder] && !o.force) {
-      throw new UserError(`src/userplugins/${folder} already exists and wasn't installed by equiplug. Re-run with --force to replace it.`);
-    }
-    ch.replacing = exists;
-  }
-}
-
-async function review(plan, o) {
-  console.log(c.bold("\nAbout to install:"));
+async function review(items, o) {
+  log(c.bold("\nAbout to install:"));
   let high = false;
-  for (const ch of plan) {
-    const { fileCount, lineCount, findings } = scanPlugin(ch.plugin.path);
-    const commit = ch.lockEntry.commit ? c.dim(` @ ${ch.lockEntry.commit.slice(0, 7)}`) : "";
-    console.log(`\n  ${c.bold(ch.lockEntry.pluginName)} ${c.dim("->")} src/userplugins/${ch.folder}${commit}${ch.replacing ? c.yellow(" (replaces existing)") : ""}`);
-    console.log(c.dim(`    ${fileCount} files, ${lineCount} lines of code`));
+  for (const it of items) {
+    const { fileCount, lineCount, findings } = it.scan;
+    const commit = it.lockEntry.commit ? c.dim(` @ ${it.lockEntry.commit.slice(0, 7)}`) : "";
+    log(`\n  ${c.bold(it.lockEntry.pluginName)} ${c.dim("->")} src/userplugins/${it.folder}${commit}${it.replacing ? c.yellow(" (replaces existing)") : ""}`);
+    if (it.compare) log(c.dim(`    changes: ${it.compare}`));
+    log(c.dim(`    ${fileCount} files, ${lineCount} lines of code`));
     for (const { rule, where } of findings) {
       const color = rule.level === "high" ? c.red : rule.level === "medium" ? c.yellow : c.dim;
       if (rule.level === "high") high = true;
       const shown = where.slice(0, 3).join(", ") + (where.length > 3 ? ` +${where.length - 3} more` : "");
-      console.log(color(`    ! ${rule.level.toUpperCase()}: ${rule.why}`) + c.dim(`  (${shown})`));
+      log(color(`    ! ${rule.level.toUpperCase()}: ${rule.why}`) + c.dim(`  (${shown})`));
     }
-    if (!findings.length) console.log(c.green("    No red flags found by the quick scan."));
+    if (!findings.length) log(c.green("    No red flags found by the quick scan."));
   }
-  console.log(c.dim("\nPlugins run inside Discord with full access to your account. Only install code you trust."));
-  if (high) console.log(c.red("Some plugins use high-risk APIs. Read the flagged lines before continuing."));
+  log(c.dim("\nPlugins run inside Discord with full access to your account. Only install code you trust."));
+  if (high) log(c.red("Some plugins use high-risk APIs. Read the flagged lines before continuing."));
   return confirm("\nInstall?", { assumeYes: o.yes });
 }
 
 // ---------------------------------------------------------------- list
 async function list(o) {
   const eq = locateEquicord(o.equicord);
-  const lock = readLock(eq);
-  const up = userpluginsDir(eq);
-  const folders = existsSync(up) ? readdirSync(up).filter(f => !f.startsWith(".") && !f.startsWith("_")) : [];
-  console.log(c.dim(`Equicord: ${eq}${lock.injected ? "" : "  (Discord not patched yet: run equiplug inject)"}\n`));
-  if (!folders.length) return console.log("No user plugins installed.");
-  for (const f of folders.sort()) {
-    const e = lock.plugins[f];
-    if (!e) { console.log(`  ${c.bold(f)}  ${c.dim("(manually added)")}`); continue; }
-    const src = e.source.kind === "local" ? e.source.path : `${e.source.url.replace(/^https:\/\/github\.com\/|\.git$/g, "")}${e.source.subdir ? "/" + e.source.subdir : ""}${e.source.ref ? "@" + e.source.ref : ""}`;
-    console.log(`  ${c.bold(e.pluginName)}${e.pluginName !== f ? c.dim(` [${f}]`) : ""}  ${c.dim(src)}${e.commit ? c.dim(" @ " + e.commit.slice(0, 7)) : ""}`);
+  const { injected, plugins } = listInstalled(eq);
+  log(c.dim(`Equicord: ${eq}${injected ? "" : "  (Discord not patched yet: run equiplug inject)"}\n`));
+  if (!plugins.length) return log("No user plugins installed.");
+  for (const p of plugins) {
+    if (p.missing) log(c.yellow(`  ${p.folder}: in lockfile but folder is missing (equiplug remove ${p.folder} to clean up)`));
+    else if (!p.managed) log(`  ${c.bold(p.folder)}  ${c.dim("(manually added)")}`);
+    else log(`  ${c.bold(p.name)}${p.name !== p.folder ? c.dim(` [${p.folder}]`) : ""}  ${c.dim(p.source)}${p.commit ? c.dim(" @ " + p.commit.slice(0, 7)) : ""}`);
   }
-  for (const f of Object.keys(lock.plugins)) if (!folders.includes(f)) console.log(c.yellow(`  ${f}: in lockfile but folder is missing (equiplug remove ${f} to clean up)`));
 }
 
 // ---------------------------------------------------------------- update
 async function update(o) {
   const eq = locateEquicord(o.equicord);
-  const lock = readLock(eq);
-  const names = o.args.length ? o.args.map(a => resolveFolder(lock, a)) : Object.keys(lock.plugins);
-  if (!names.length) return console.log("Nothing installed by equiplug yet.");
-
+  if (!Object.keys(readLock(eq).plugins).length) return log("Nothing installed by equiplug yet.");
   return withTempDir("equiplug-", async tmp => {
-    const plan = [];
-    let n = 0;
-    for (const folder of names) {
-      const e = lock.plugins[folder];
-      const src = e.source.kind === "local"
-        ? { kind: "local", path: e.source.path, name: folder, display: e.source.path }
-        : { kind: "git", ...e.source, name: folder, display: e.source.url + (e.source.subdir ? ` (${e.source.subdir})` : "") };
-      if (src.kind === "local" && !existsSync(src.path)) { console.log(c.yellow(`  ${folder}: source ${src.path} is gone, skipping`)); continue; }
-      const { root, commit } = await fetchSource(src, join(tmp, String(n++)));
-      if (commit && commit === e.commit && !o.force) { console.log(c.dim(`  ${e.pluginName}: up to date`)); continue; }
-      const plugins = discoverPlugins(root, folder);
-      const p = plugins.find(x => x.folder === folder) || plugins.find(x => x.pluginName === e.pluginName)
-        || (plugins.length === 1 ? plugins[0] : null);
-      if (!p) { console.log(c.yellow(`  ${folder}: plugin no longer found in its source, skipping`)); continue; }
-      p.folder = folder;
-      if (commit && e.commit && /github\.com/.test(e.source.url)) {
-        console.log(c.dim(`  ${e.pluginName}: ${e.commit.slice(0, 7)} -> ${commit.slice(0, 7)}  ${e.source.url.replace(/\.git$/, "")}/compare/${e.commit.slice(0, 12)}...${commit.slice(0, 12)}`));
-      }
-      plan.push({ folder, plugin: p, replacing: true, lockEntry: { ...e, pluginName: p.pluginName, commit, installedAt: new Date().toISOString() } });
-    }
-    if (!plan.length) return console.log(c.green("Everything is up to date."));
-    if (!(await review(plan, o))) return 1;
-    await applyChanges(eq, plan, o);
-    console.log(c.green(`Updated: ${plan.map(p => p.lockEntry.pluginName).join(", ")}`));
+    const { items, skipped } = await planUpdate(eq, o.args, o, tmp);
+    for (const s of skipped) log(c.dim(`  ${s.name}: ${s.reason}`));
+    if (!items.length) return log(c.green("Everything is up to date."));
+    if (!(await review(items, o))) return 1;
+    await applyChanges(eq, items, o);
+    log(c.green(`Updated: ${items.map(p => p.lockEntry.pluginName).join(", ")}`));
   });
-}
-
-function resolveFolder(lock, nameOrFolder) {
-  if (lock.plugins[nameOrFolder]) return nameOrFolder;
-  const hit = Object.entries(lock.plugins).find(([, e]) => e.pluginName?.toLowerCase() === nameOrFolder.toLowerCase());
-  if (hit) return hit[0];
-  throw new UserError(`"${nameOrFolder}" isn't installed by equiplug. See equiplug list.`);
 }
 
 // ---------------------------------------------------------------- remove
@@ -257,7 +176,7 @@ async function remove(o) {
   });
   if (!(await confirm(`Remove ${folders.join(", ")}?`, { assumeYes: o.yes }))) return 1;
   await applyChanges(eq, folders.map(folder => ({ folder })), { ...o, inject: o.inject ?? false });
-  console.log(c.green(`Removed: ${folders.join(", ")}`));
+  log(c.green(`Removed: ${folders.join(", ")}`));
 }
 
 // ---------------------------------------------------------------- misc
@@ -284,25 +203,7 @@ async function injectCmd(o) {
 }
 
 async function doctor(o) {
-  let ok = true;
-  const check = (good, label, fix) => {
-    console.log(`${good ? c.green("✓") : c.red("✗")} ${label}${good || !fix ? "" : c.dim(`  -> ${fix}`)}`);
-    ok &&= good;
-  };
-  const [major, minor] = process.versions.node.split(".").map(Number);
-  check(major > 18 || (major === 18 && minor >= 17), `Node.js ${process.versions.node}`, "install Node.js 18.17+ (20+ recommended)");
-  check(await hasCommand("git"), "git", "install Git from https://git-scm.com");
-  check(await hasCommand("pnpm"), "pnpm", "run: npm i -g pnpm   (or: corepack enable)");
-  let eq;
-  try { eq = locateEquicord(o.equicord); check(true, `Equicord checkout: ${eq}`); } catch (e) { check(false, "Equicord checkout", "run: equiplug init"); }
-  if (eq) {
-    check(existsSync(join(eq, "node_modules")), "Equicord dependencies installed", "run: equiplug build");
-    check(existsSync(join(eq, "dist")), "Equicord has been built", "run: equiplug build");
-    const lock = readLock(eq);
-    check(lock.injected, "Discord patched by equiplug", "run: equiplug inject");
-    const up = userpluginsDir(eq);
-    check(!existsSync(up) || !readdirSync(up, { withFileTypes: true }).some(d => d.name.startsWith(".equiplug-backup-")),
-      "No leftover backups from an interrupted install", `delete src/userplugins/.equiplug-backup-* in ${eq}`);
-  }
+  const { checks, ok } = await doctorChecks(o.equicord);
+  for (const ch of checks) log(`${ch.ok ? c.green("✓") : c.red("✗")} ${ch.label}${ch.fix ? c.dim(`  -> ${ch.fix}`) : ""}`);
   return ok ? 0 : 1;
 }

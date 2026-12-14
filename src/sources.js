@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
-import { run, UserError } from "./util.js";
+import { log, run, UserError } from "./util.js";
 
 const NAME = /^[\w.-]+$/;
 
@@ -75,7 +75,7 @@ export async function fetchSource(src, tmp) {
   if (src.kind === "local") return { root: src.path, commit: null };
 
   const dir = join(tmp, "repo");
-  console.log(`Fetching ${src.display}`);
+  log(`Fetching ${src.display}`);
   if (!src.ref) {
     await run("git", ["clone", "--depth", "1", "--", src.url, dir], { quiet: true });
   } else {

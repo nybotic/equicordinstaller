@@ -20,6 +20,12 @@ export const c = {
 
 const IS_WIN = process.platform === "win32";
 
+// All output goes through one sink so the GUI can capture it.
+let sink = text => process.stdout.write(text);
+export function setLogSink(fn) { sink = fn; }
+export function log(...parts) { sink(parts.join(" ") + "\n"); }
+export function logRaw(text) { sink(text); }
+
 /** Quote one argument for cmd.exe. Only used on Windows for .cmd shims like pnpm. */
 function winQuote(arg) {
   // We only ever pass fixed flags to pnpm, so refuse anything cmd.exe could interpret.
@@ -32,7 +38,7 @@ function winQuote(arg) {
  * so we route it via cmd.exe with quoted args. Everything else runs without a shell.
  * Env overrides (EQUIPLUG_PNPM / EQUIPLUG_GIT) let tests swap in fakes.
  */
-export function run(cmd, args, { cwd, quiet = !!process.env.EQUIPLUG_SILENT, inherit = false, capture = false } = {}) {
+export function run(cmd, args, { cwd, quiet = !!process.env.EQUIPLUG_SILENT, inherit = false, capture = false, env } = {}) {
   const override = process.env[`EQUIPLUG_${cmd.toUpperCase()}`];
   let file = override || cmd;
   let argv = args;
@@ -46,21 +52,23 @@ export function run(cmd, args, { cwd, quiet = !!process.env.EQUIPLUG_SILENT, inh
     argv = ["/d", "/s", "/c", ["pnpm", ...args].map(winQuote).join(" ")];
     file = "cmd.exe";
   }
-  if (!quiet && !capture) console.log(c.dim(`$ ${cmd} ${args.join(" ")}`));
+  if (!quiet && !capture) log(c.dim(`$ ${cmd} ${args.join(" ")}`));
 
   return new Promise((resolve, reject) => {
     const child = spawn(file, argv, {
       cwd,
       stdio: inherit ? "inherit" : ["ignore", "pipe", "pipe"],
+      env: env ? { ...process.env, ...env } : process.env,
+      windowsHide: true,
       windowsVerbatimArguments: IS_WIN && file === "cmd.exe"
     });
     let out = "";
     let err = "";
-    child.stdout?.on("data", d => { out += d; if (!quiet && !capture) process.stdout.write(c.dim(String(d))); });
-    child.stderr?.on("data", d => { err += d; if (!quiet && !capture) process.stderr.write(c.dim(String(d))); });
+    child.stdout?.on("data", d => { out += d; if (!quiet && !capture) logRaw(c.dim(String(d))); });
+    child.stderr?.on("data", d => { err += d; if (!quiet && !capture) logRaw(c.dim(String(d))); });
     child.on("error", e => reject(e.code === "ENOENT" ? new UserError(`'${cmd}' was not found on your PATH.`) : e));
     child.on("close", code => {
-      if (code === 0) resolve(out.trim());
+      if (code === 0) resolve(capture ? out.trim() : out + err);
       else {
         const e = new UserError(`${cmd} ${args[0] ?? ""} failed (exit ${code}).${capture && err ? "\n" + err.trim() : ""}`);
         e.exitCode = code;
