@@ -104,63 +104,81 @@ document.querySelectorAll("#tabs button").forEach(b => { b.onclick = () => showT
 
 // ---------- state ----------
 let state = null;
+const branchName = b => ({ stable: "Discord", ptb: "Discord PTB", canary: "Discord Canary", development: "Discord Development" })[b] || b;
+
 async function refresh() {
   state = await call("state");
-  $("eqPath").textContent = state.equicord ? `Equicord: ${state.equicord}` : "No Equicord folder selected";
-  $("clonePath").textContent = state.suggestedClonePath;
-  if (!$("eqInput").value) $("eqInput").placeholder = state.suggestedClonePath;
+  const eq = state.equicord;
+  document.body.classList.toggle("no-eq", !eq);
+  $("eqPath").textContent = eq ? `Equicord: ${eq}${state.how ? `  (${state.how})` : ""}` : "Equicord not set up yet";
+  $("eqPath2").textContent = eq || "none";
+  $("setupTarget").textContent = state.setupTarget;
 
-  const bad = state.checks.filter(c => !c.ok);
+  // first run: no checkout anywhere
+  $("welcome").hidden = !!eq;
+  const release = state.discord.find(d => d.patched && d.kind === "release");
+  $("welcomeNote").hidden = !release;
+  if (release) $("welcomeNote").textContent = `${branchName(release.branch)} has the regular Equicord. User plugins need your own build, so I'll switch Discord to it when you patch.`;
+
+  // health checks, only when something needs attention
+  const bad = eq ? state.checks.filter(c => !c.ok) : [];
   $("setup").hidden = bad.length === 0;
-  $("setupEq").hidden = !!state.equicord;
-  const okCount = state.checks.length - bad.length;
-  $("checks").replaceChildren(...bad.map(c => h("li", { class: c.ok ? "" : "bad" }, c.label,
-    c.fix ? h("span", { class: "fix" }, `- ${c.fix}`, fixButton(c)) : null)),
-    ...(okCount ? [h("li", {}, `${okCount} other check${okCount === 1 ? "" : "s"} passed`)] : []));
+  $("checks").replaceChildren(...bad.map(c => h("li", { class: "bad" }, c.label,
+    c.fix ? h("span", { class: "fix" }, `- ${c.fix}`, fixButton(c)) : null)));
 
   const pill = $("patchPill");
-  pill.hidden = !state.installed;
-  if (state.installed) {
-    pill.textContent = state.installed.injected ? "Discord patched" : "Discord not patched";
-    pill.className = `pill ${state.installed.injected ? "ok" : "warn"}`;
-  }
+  pill.hidden = !eq;
+  const ours = state.discord.some(d => d.ours) || state.installed?.injected;
+  pill.textContent = ours ? "Discord patched" : "Discord not patched";
+  pill.className = `pill ${ours ? "ok" : "warn"}`;
 
-  const branches = state.discord.length ? state.discord : [];
+  $("discordList").replaceChildren(...(state.discord.length ? state.discord.map(d => h("li", { class: d.ours ? "" : d.patched ? "warn" : "bad" },
+    `${branchName(d.branch)}: `,
+    d.ours ? "running your Equicord" : d.patched ? (d.kind === "release" ? "regular Equicord (patching switches it to your build)" : `patched with something else (${d.kind})`) : "not patched"))
+    : [h("li", { class: "warn" }, state.platform === "win32" ? "No Discord install found. Install Discord first." : "Discord installs are detected by the patcher.")]));
+
   $("branch").replaceChildren(
     h("option", { value: "auto" }, "Auto-detect Discord"),
-    ...["stable", "ptb", "canary"].map(b => {
-      const found = branches.find(d => d.branch === b);
-      return h("option", { value: b }, `Discord ${b === "stable" ? "Stable" : b.toUpperCase()}${found ? "" : state.platform === "win32" ? " (not found)" : ""}`);
-    })
+    ...["stable", "ptb", "canary"].map(b => h("option", { value: b, selected: state.discord.length === 1 && state.discord[0].branch === b }, branchName(b)))
   );
+  if (state.discord.length === 1) $("branch").value = state.discord[0].branch;
   renderInstalled();
 }
 
 function fixButton(check) {
-  if (!state.equicord) return null;
   if (/dependencies|built/.test(check.label)) return h("button", { class: "small", "data-job": "", onclick: () => doBuild() }, "Build now");
-  if (/patched/i.test(check.label)) return h("button", { class: "small", "data-job": "", onclick: () => { showTab("discord"); } }, "Go to Patch Discord");
+  if (/Discord/i.test(check.label)) return h("button", { class: "small", "data-job": "", onclick: () => patchDiscord() }, "Patch Discord");
   return null;
 }
 
-// ---------- Equicord folder ----------
-$("changeEq").onclick = () => { $("setup").hidden = false; $("setupEq").hidden = false; $("eqInput").focus(); };
-$("browseEq").onclick = async () => {
-  try { const { path } = await call("browse"); if (path) $("eqInput").value = path; } catch (e) { toast(e.message, true); }
-};
-$("useEq").onclick = async () => {
+// ---------- first-run setup ----------
+$("setupBtn").onclick = async () => {
   try {
-    await call("setEquicord", { path: $("eqInput").value.trim() });
+    await runJob("setup", {}, "Setting up Equicord…");
+  } catch { await refresh(); return; }
+  await refresh();
+  if (confirm("Equicord is downloaded and built.\n\nPatch Discord now so it loads Equicord? Close Discord completely first (including the tray icon), then press OK.")) {
+    await patchDiscord({ skipConfirm: true });
+  } else {
+    toast("Setup finished. Patch Discord from the “Discord & Equicord” tab when you're ready.");
+  }
+};
+
+async function useFolder(input) {
+  try {
+    await call("setEquicord", { path: input.value.trim() });
+    input.value = "";
     toast("Equicord folder saved.");
     await refresh();
   } catch (e) { toast(e.message, true); }
-};
-$("cloneEq").setAttribute("data-job", "");
-$("cloneEq").onclick = async () => {
-  if (!confirm(`Download Equicord into ${state.suggestedClonePath} and build it? This takes a few minutes.`)) return;
-  try { await runJob("clone", { path: state.suggestedClonePath }, "Downloading Equicord…"); toast("Equicord is ready."); } catch {}
-  await refresh();
-};
+}
+async function browseInto(input) {
+  try { const { path } = await call("browse"); if (path) input.value = path; } catch (e) { toast(e.message, true); }
+}
+$("browseEq").onclick = () => browseInto($("eqInput"));
+$("useEq").onclick = () => useFolder($("eqInput"));
+$("browseEq2").onclick = () => browseInto($("eqInput2"));
+$("useEq2").onclick = () => useFolder($("eqInput2"));
 
 // ---------- add plugins ----------
 $("browseSrc").onclick = async () => {
@@ -270,7 +288,6 @@ function renderInstalled() {
   const rows = state.installed?.plugins ?? [];
   $("installedCount").textContent = rows.length || "";
   $("checkUpdates").disabled = !rows.some(r => r.managed && !r.missing);
-  if (!state.equicord) return list.replaceChildren(h("div", { class: "empty" }, "Pick your Equicord folder first."));
   if (!rows.length) return list.replaceChildren(h("div", { class: "empty" }, "No user plugins yet. Add some from the “Add plugins” tab."));
   list.replaceChildren(...rows.map(p => h("div", { class: "item" },
     h("div", {}, h("span", { class: "name" }, p.name),
@@ -307,12 +324,13 @@ $("rebuild").setAttribute("data-job", "");
 $("rebuild").onclick = doBuild;
 
 // ---------- discord ----------
-$("injectBtn").setAttribute("data-job", "");
-$("injectBtn").onclick = async () => {
-  if (!confirm("Close Discord completely (including the tray icon), then press OK to patch it.")) return;
+async function patchDiscord({ skipConfirm = false } = {}) {
+  if (!skipConfirm && !confirm("Close Discord completely (including the tray icon), then press OK to patch it.")) return;
   try { await runJob("inject", { branch: $("branch").value }, "Patching Discord…"); toast("Discord is patched. Open Discord and check Settings → Equicord."); } catch {}
   await refresh();
-};
+}
+$("injectBtn").setAttribute("data-job", "");
+$("injectBtn").onclick = () => patchDiscord();
 $("syncBtn").setAttribute("data-job", "");
 $("syncBtn").onclick = async () => {
   try { await runJob("sync", {}, "Updating Equicord…"); toast("Equicord updated and rebuilt. Restart Discord."); } catch {}

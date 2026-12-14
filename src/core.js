@@ -4,6 +4,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { join, relative } from "node:path";
 import { discoverPlugins } from "./discover.js";
 import { builtinPluginNames, locateEquicord, readLock, userpluginsDir } from "./equicord.js";
+import { discordStatus } from "./detect.js";
 import { scanPlugin } from "./scan.js";
 import { fetchSource, parseSource } from "./sources.js";
 import { hasCommand, UserError } from "./util.js";
@@ -124,7 +125,7 @@ export function listInstalled(eq) {
   for (const folder of Object.keys(lock.plugins)) {
     if (!folders.includes(folder)) rows.push({ folder, name: lock.plugins[folder].pluginName, managed: true, missing: true, source: sourceLabel(lock.plugins[folder].source) });
   }
-  return { injected: !!lock.injected, plugins: rows };
+  return { injected: isPatchedWith(eq), plugins: rows };
 }
 
 export async function doctorChecks(equicordFlag) {
@@ -146,10 +147,17 @@ export async function doctorChecks(equicordFlag) {
   if (eq) {
     check(existsSync(join(eq, "node_modules")), "Equicord dependencies installed", "Build once (installs them)");
     check(existsSync(join(eq, "dist")), "Equicord has been built", "Build once");
-    check(readLock(eq).injected, "Discord patched", "Patch Discord");
+    check(isPatchedWith(eq), "Discord patched", "Patch Discord");
     const up = userpluginsDir(eq);
     check(!existsSync(up) || !readdirSync(up).some(d => d.startsWith(".equiplug-backup-")),
       "No leftover backups from an interrupted install", `Delete src/userplugins/.equiplug-backup-* in ${eq}`);
   }
   return { eq, checks, ok: checks.every(c => c.ok) };
+}
+
+/** True if any Discord install loads this checkout (falls back to our own record on unknown layouts). */
+export function isPatchedWith(eq) {
+  const status = discordStatus();
+  if (status.some(d => d.checkout && d.checkout.toLowerCase() === eq.toLowerCase())) return true;
+  return !status.length && !!readLock(eq).injected;
 }

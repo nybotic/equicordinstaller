@@ -18,24 +18,30 @@
     </div>
     <div class="top-actions">
       <span class="pill" id="patchPill" hidden></span>
-      <button class="ghost" id="changeEq">Change folder</button>
     </div>
   </header>
 
-  <section id="setup" class="card setup" hidden>
-    <h2>Let's get set up</h2>
-    <ul id="checks" class="checks"></ul>
-    <div class="setup-eq" id="setupEq" hidden>
-      <p>Where is your Equicord source folder? Pick it, or let me download a fresh copy.</p>
+  <section id="welcome" class="card welcome" hidden>
+    <h2>Equicord isn't set up on this PC yet</h2>
+    <p>I'll do it for you: install anything missing (Git, Node.js, pnpm), download Equicord, build it,
+      and then ask before patching Discord. It takes about 5 minutes.</p>
+    <p class="hint" id="welcomeNote" hidden></p>
+    <div class="row">
+      <button id="setupBtn" data-job>Set up Equicord for me</button>
+      <span class="hint">Installs to <code id="setupTarget"></code></span>
+    </div>
+    <details class="advanced">
+      <summary>I already have Equicord in another folder</summary>
       <div class="row">
         <input id="eqInput" placeholder="C:\Users\you\Equicord">
         <button class="ghost" id="browseEq">Browse…</button>
-        <button id="useEq">Use this folder</button>
+        <button class="ghost" id="useEq">Use this folder</button>
       </div>
-      <div class="row">
-        <button class="ghost" id="cloneEq">Download Equicord to <span id="clonePath"></span></button>
-      </div>
-    </div>
+    </details>
+  </section>
+
+  <section id="setup" class="card setup" hidden>
+    <ul id="checks" class="checks"></ul>
   </section>
 
   <nav class="tabs" id="tabs">
@@ -73,6 +79,7 @@
       <div class="card">
         <h3>Patch Discord</h3>
         <p class="hint">Run this once, and again after a Discord update removes Equicord. Close Discord first.</p>
+        <ul id="discordList" class="checks discord-list"></ul>
         <div class="row">
           <select id="branch"></select>
           <button id="injectBtn">Patch Discord</button>
@@ -82,6 +89,15 @@
         <h3>Update Equicord</h3>
         <p class="hint">Pulls the latest Equicord source and rebuilds it, keeping your plugins.</p>
         <button class="ghost" id="syncBtn">Update Equicord</button>
+      </div>
+      <div class="card">
+        <h3>Advanced</h3>
+        <p class="hint">Equicord folder: <code id="eqPath2"></code></p>
+        <div class="row">
+          <input id="eqInput2" placeholder="Use a different Equicord folder">
+          <button class="ghost" id="browseEq2">Browse…</button>
+          <button class="ghost" id="useEq2">Switch</button>
+        </div>
       </div>
       <div class="card">
         <h3>Logs</h3>

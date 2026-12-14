@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { detectEquicord } from "./detect.js";
 import { readPluginName } from "./discover.js";
 import { run, UserError } from "./util.js";
 
@@ -39,7 +40,7 @@ export function defaultClonePath() {
   return join(homedir(), "Equicord");
 }
 
-/** --equicord flag > EQUICORD_PATH > saved config > current folder (or a parent). */
+/** --equicord flag > EQUICORD_PATH > saved config > current folder (or a parent) > auto-detect (then saved). */
 export function locateEquicord(flag) {
   const tried = [];
   const candidates = [flag, process.env.EQUICORD_PATH, readConfig().equicordPath];
@@ -55,6 +56,13 @@ export function locateEquicord(flag) {
     const up = dirname(dir);
     if (up === dir) break;
     dir = up;
+  }
+  if (!flag && !process.env.EQUIPLUG_NO_DETECT) {
+    const found = detectEquicord();
+    if (found) {
+      writeConfig({ ...readConfig(), equicordPath: found.path });
+      return found.path;
+    }
   }
   const hint = tried.length ? `\nNot an Equicord checkout: ${tried.join(", ")}` : "";
   throw new UserError(`Couldn't find your Equicord source folder.${hint}\nRun \`equiplug init\` to clone or register one.`);
@@ -128,10 +136,3 @@ export async function inject(eq, { branch } = {}) {
   }
 }
 
-/** Discord installs we can see (Windows only; elsewhere the installer finds them). */
-export function detectDiscordInstalls() {
-  if (process.platform !== "win32" || !process.env.LOCALAPPDATA) return [];
-  return [["stable", "Discord"], ["ptb", "DiscordPTB"], ["canary", "DiscordCanary"]]
-    .map(([branch, folder]) => ({ branch, path: join(process.env.LOCALAPPDATA, folder) }))
-    .filter(d => existsSync(d.path));
-}

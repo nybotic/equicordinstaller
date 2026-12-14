@@ -25,8 +25,20 @@ Download `EquicordPluginInstaller.exe` from the latest [release](../../releases)
 - see installed plugins and update or remove them
 - patch Discord, rebuild, and pull the latest Equicord
 
-You still need Node.js, Git and pnpm installed, because Equicord is built from source. The app checks for
-them on start and tells you what's missing. Windows SmartScreen may warn because the .exe isn't
+It works whether or not you already have Equicord:
+
+```mermaid
+flowchart TD
+  S[Start app] --> D{Find Equicord?}
+  D -- saved / Discord already runs it / common folders --> U[Ready to add plugins]
+  D -- nothing found --> B[Set up Equicord for me]
+  B --> T[Install missing Git, Node.js, pnpm via winget/npm]
+  T --> C[Clone to ~/Equicord, install, build]
+  C --> P{Patch Discord now?}
+  P -- yes --> U
+```
+
+A different folder can still be chosen under **Discord & Equicord → Advanced**. Windows SmartScreen may warn because the .exe isn't
 code-signed: click **More info → Run anyway**.
 
 ```mermaid

@@ -15,11 +15,13 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { doctorChecks, listInstalled, markConflicts, planInstall, planUpdate } from "../core.js";
+import { doctorChecks, isPatchedWith, listInstalled, markConflicts, planInstall, planUpdate } from "../core.js";
 import {
-  build, configPath, defaultClonePath, detectDiscordInstalls, ensureDeps, EQUICORD_REPO, inject,
+  build, configPath, defaultClonePath, ensureDeps, inject,
   isEquicord, locateEquicord, readConfig, readLock, userpluginsDir, writeConfig, writeLock
 } from "../equicord.js";
+import { detectEquicord, discordStatus, nextFreeFolder } from "../detect.js";
+import { setupEquicord } from "../setup.js";
 import { applyChanges } from "../install.js";
 import { run, setLogSink, UserError } from "../util.js";
 import { readFileSync } from "node:fs";
@@ -97,17 +99,22 @@ function eqOrThrow() {
 // ---------- API ----------
 const api = {
   async state() {
+    const found = detectEquicord();
     const doctor = await doctorChecks();
-    let installed = null;
-    if (doctor.eq) installed = listInstalled(doctor.eq);
+    const eq = doctor.eq;
+    const discord = discordStatus();
     return {
       version: VERSION,
       platform: process.platform,
-      equicord: doctor.eq,
-      suggestedClonePath: defaultClonePath(),
+      equicord: eq,
+      how: found && eq && found.path === eq ? found.how : null,
+      setupTarget: nextFreeFolder(defaultClonePath()),
       checks: doctor.checks,
-      installed,
-      discord: detectDiscordInstalls(),
+      installed: eq ? listInstalled(eq) : null,
+      discord: discord.map(d => ({
+        branch: d.branch, path: d.path, patched: d.patched, kind: d.kind ?? null,
+        ours: !!(eq && d.checkout && d.checkout.toLowerCase() === eq.toLowerCase())
+      })),
       busy: !!job?.running
     };
   },
@@ -137,17 +144,14 @@ const api = {
     return { path };
   },
 
-  clone({ path }) {
-    const target = resolve(String(path || defaultClonePath()));
+  setup({ path }) {
     return startJob("Set up Equicord", async () => {
-      if (!isEquicord(target)) {
-        if (existsSync(target) && readdirSync(target).length) throw new UserError(`${target} isn't empty. Pick a new folder.`);
-        await run("git", ["clone", "--", EQUICORD_REPO, target]);
+      const target = path ? resolve(String(path)) : undefined;
+      if (target && existsSync(target) && !isEquicord(target) && readdirSync(target).length) {
+        throw new UserError(`${target} isn't empty. Pick a new folder.`);
       }
-      await ensureDeps(target);
-      writeConfig({ ...readConfig(), equicordPath: target });
-      await build(target);
-      return { equicord: target };
+      const eq = await setupEquicord({ target });
+      return { equicord: eq };
     });
   },
 
@@ -191,7 +195,7 @@ const api = {
       } finally {
         await dropPreview(previewId);
       }
-      return { names: chosen.map(c => c.lockEntry.pluginName), needsInject: !readLock(eq).injected };
+      return { names: chosen.map(c => c.lockEntry.pluginName), needsInject: !isPatchedWith(eq) };
     });
   },
 

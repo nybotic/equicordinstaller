@@ -28,7 +28,7 @@ export function logRaw(text) { sink(text); }
 
 /** Quote one argument for cmd.exe. Only used on Windows for .cmd shims like pnpm. */
 function winQuote(arg) {
-  // We only ever pass fixed flags to pnpm, so refuse anything cmd.exe could interpret.
+  // We only ever pass fixed flags to pnpm/npm, so refuse anything cmd.exe could interpret.
   if (!/^[\w.:=@/-]+$/.test(arg)) throw new UserError(`Refusing unsafe pnpm argument: ${arg}`);
   return arg;
 }
@@ -48,8 +48,8 @@ export function run(cmd, args, { cwd, quiet = !!process.env.EQUIPLUG_SILENT, inh
     file = process.execPath;
     viaNode = true;
   }
-  if (IS_WIN && !viaNode && cmd === "pnpm") {
-    argv = ["/d", "/s", "/c", ["pnpm", ...args].map(winQuote).join(" ")];
+  if (IS_WIN && !viaNode && (cmd === "pnpm" || cmd === "npm")) {
+    argv = ["/d", "/s", "/c", [cmd, ...args].map(winQuote).join(" ")];
     file = "cmd.exe";
   }
   if (!quiet && !capture) log(c.dim(`$ ${cmd} ${args.join(" ")}`));

@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { cp } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { build, inject, readLock, userpluginsDir, writeLock, ensureDeps } from "./equicord.js";
+import { isPatchedWith } from "./core.js";
 import { c, copyPluginDir, log } from "./util.js";
 
 /**
@@ -77,7 +78,7 @@ export async function applyChanges(eq, changes, opts = {}) {
 export async function maybeInject(eq, opts) {
   const lock = readLock(eq);
   if (opts.inject === false) return;
-  if (opts.inject || !lock.injected) {
+  if (opts.inject || !isPatchedWith(eq)) {
     log(c.cyan("\nRunning the Equicord installer to patch Discord..."));
     await inject(eq, { branch: opts.branch });
     lock.injected = true;
