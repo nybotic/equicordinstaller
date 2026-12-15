@@ -146,9 +146,19 @@ async function refresh() {
 }
 
 function fixButton(check) {
+  const tool = check.label === "pnpm" ? ["pnpm", "pnpm"] : check.label === "Git" ? ["git", "Git"] : /^Node\.js/.test(check.label) ? ["node", "Node.js"] : null;
+  if (tool) return h("button", { class: "small", "data-job": "", onclick: () => installTool(...tool) }, `Install ${tool[1]}`);
   if (/dependencies|built/.test(check.label)) return h("button", { class: "small", "data-job": "", onclick: () => doBuild() }, "Build now");
   if (/Discord/i.test(check.label)) return h("button", { class: "small", "data-job": "", onclick: () => patchDiscord() }, "Patch Discord");
   return null;
+}
+
+async function installTool(name, label) {
+  try {
+    await runJob("installTool", { name }, `Installing ${label}…`);
+    toast(`${label} is installed.`);
+  } catch {}
+  await refresh();
 }
 
 // ---------- first-run setup ----------

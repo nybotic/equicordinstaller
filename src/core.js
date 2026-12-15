@@ -133,10 +133,10 @@ export async function doctorChecks(equicordFlag) {
   const check = (ok, label, fix) => checks.push({ ok, label, fix: ok ? null : fix });
   const [major, minor] = process.versions.node.split(".").map(Number);
   // When running as the packaged .exe, process.versions is the bundled Node; builds use the one on PATH.
-  check(await hasCommand("node"), "Node.js on PATH", "Install Node.js 20+ from nodejs.org");
+  check(await hasCommand("node"), "Node.js", "needed to build Equicord");
   if (!process.env.EQUIPLUG_GUI) check(major > 18 || (major === 18 && minor >= 17), `Node.js ${process.versions.node}`, "Install Node.js 18.17+");
-  check(await hasCommand("git"), "Git", "Install Git from git-scm.com");
-  check(await hasCommand("pnpm"), "pnpm", "Run: npm i -g pnpm");
+  check(await hasCommand("git"), "Git", "needed to download plugins");
+  check(await hasCommand("pnpm"), "pnpm", "needed to build Equicord");
   let eq = null;
   try {
     eq = locateEquicord(equicordFlag);

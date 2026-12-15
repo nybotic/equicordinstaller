@@ -25,11 +25,19 @@ export function refreshWindowsPath() {
   } catch {}
 }
 
-async function ensureTool(name) {
+export async function ensureTool(name) {
   if (await hasCommand(name)) { log(`✓ ${name} is installed`); return; }
   if (name === "pnpm") {
+    if (!(await hasCommand("npm"))) throw new UserError("Node.js (which includes npm) is missing. Install Node.js first, then pnpm.");
     log("Installing pnpm…");
     await run("npm", ["install", "-g", "pnpm"]);
+    // make sure npm's global bin folder is on our PATH right now, wherever it is configured
+    try {
+      const prefix = await run("npm", ["prefix", "-g"], { capture: true });
+      const bin = process.platform === "win32" ? prefix : join(prefix, "bin");
+      const sep = process.platform === "win32" ? ";" : ":";
+      if (prefix && !(process.env.PATH || "").split(sep).includes(bin)) process.env.PATH = `${bin}${sep}${process.env.PATH || ""}`;
+    } catch {}
   } else if (process.platform === "win32" && WINGET_IDS[name] && (await hasCommand("winget"))) {
     log(`Installing ${name} with winget (Windows may ask for permission)…`);
     await run("winget", ["install", "--id", WINGET_IDS[name], "-e", "--silent", "--accept-source-agreements", "--accept-package-agreements"]);

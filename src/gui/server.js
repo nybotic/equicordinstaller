@@ -21,9 +21,9 @@ import {
   isEquicord, locateEquicord, readConfig, readLock, userpluginsDir, writeConfig, writeLock
 } from "../equicord.js";
 import { detectEquicord, discordStatus, nextFreeFolder } from "../detect.js";
-import { setupEquicord } from "../setup.js";
+import { ensureTool, refreshWindowsPath, setupEquicord } from "../setup.js";
 import { applyChanges } from "../install.js";
-import { run, setLogSink, UserError } from "../util.js";
+import { hasCommand, run, setLogSink, UserError } from "../util.js";
 import { readFileSync } from "node:fs";
 
 // The .exe build inlines these via esbuild `define`; from source we read the files.
@@ -94,6 +94,14 @@ const publicItem = (it, i) => ({
 
 function eqOrThrow() {
   return locateEquicord();
+}
+
+/** Fail fast with a clear message instead of a cryptic "'pnpm' is not recognized" mid-build. */
+async function requireBuildTools() {
+  refreshWindowsPath();
+  for (const [tool, label] of [["node", "Node.js"], ["pnpm", "pnpm"]]) {
+    if (!(await hasCommand(tool))) throw new UserError(`${label} isn't installed, so Equicord can't be built. Click “Install ${label}” at the top of the window, then try again.`);
+  }
 }
 
 // ---------- API ----------
@@ -190,6 +198,7 @@ const api = {
       if (bad) throw new UserError(`${bad.lockEntry.pluginName}: ${bad.problem}`);
     }
     return startJob(p.kind === "install" ? "Install plugins" : "Update plugins", async () => {
+      await requireBuildTools();
       try {
         await applyChanges(eq, chosen, { dev, inject: false });
       } finally {
@@ -214,6 +223,7 @@ const api = {
       if (/[\\/]|^\.\.?$/.test(f)) throw new UserError(`Bad folder name: ${f}`);
     }
     return startJob("Remove plugins", async () => {
+      await requireBuildTools();
       await applyChanges(eq, folders.map(folder => ({ folder })), { inject: false });
       return { names: folders };
     });
@@ -221,13 +231,17 @@ const api = {
 
   build({ dev = false }) {
     const eq = eqOrThrow();
-    return startJob("Build Equicord", async () => { await ensureDeps(eq); await build(eq, { dev }); });
+    return startJob("Build Equicord", async () => { await requireBuildTools(); await ensureDeps(eq); await build(eq, { dev }); });
   },
 
   inject({ branch = "auto" }) {
     const eq = eqOrThrow();
     return startJob("Patch Discord", async () => {
-      if (!existsSync(join(eq, "dist"))) { await ensureDeps(eq); await build(eq); }
+      // Only patch Discord with a build that just succeeded, never a stale or half-built dist/.
+      await requireBuildTools();
+      await ensureDeps(eq);
+      await build(eq);
+      if (!existsSync(join(eq, "dist", "desktop"))) throw new UserError("The build didn't produce dist/desktop, so I didn't patch Discord.");
       await inject(eq, { branch: String(branch) });
       const lock = readLock(eq);
       lock.injected = true;
@@ -238,9 +252,18 @@ const api = {
   sync() {
     const eq = eqOrThrow();
     return startJob("Update Equicord", async () => {
+      await requireBuildTools();
       await run("git", ["-C", eq, "pull", "--ff-only"]);
       await ensureDeps(eq, true);
       await build(eq);
+    });
+  },
+
+  installTool({ name }) {
+    if (!["git", "node", "pnpm"].includes(name)) throw new UserError(`Unknown tool: ${name}`);
+    return startJob(`Install ${name === "node" ? "Node.js" : name}`, async () => {
+      await ensureTool(name);
+      if (name === "node") await ensureTool("pnpm");
     });
   },
 
@@ -370,6 +393,7 @@ async function shutdown() {
 
 export function startGui() {
   process.env.EQUIPLUG_GUI = "1";
+  refreshWindowsPath(); // pick up tools installed since the user last logged in
   appendLine(`equiplug ${VERSION} started ${new Date().toISOString()}`);
   server.listen(0, "127.0.0.1", () => {
     port = server.address().port;
