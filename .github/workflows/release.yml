@@ -1,12 +1,11 @@
 name: Build Windows app
 
+# Every push builds the .exe. When package.json has a version with no release yet,
+# a push to main also publishes a GitHub release (tag v<version>) with the .exe attached.
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
-  release:
-    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -27,9 +26,22 @@ jobs:
         with:
           name: EquicordPluginInstaller
           path: dist/EquicordPluginInstaller.exe
-      - name: Attach to release
-        if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/v')
+
+      - name: Is this version released yet?
+        id: ver
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          v="v$(node -p "require('./package.json').version")"
+          echo "tag=$v" >> "$GITHUB_OUTPUT"
+          if git ls-remote --exit-code --tags origin "refs/tags/$v" >/dev/null; then echo "new=false" >> "$GITHUB_OUTPUT"; else echo "new=true" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Publish release
+        if: steps.ver.outputs.new == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.event.release.tag_name || github.ref_name }}
+          tag_name: ${{ steps.ver.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: Equicord Plugin Installer ${{ steps.ver.outputs.tag }}
+          body_path: RELEASE_NOTES.md
           files: dist/EquicordPluginInstaller.exe
